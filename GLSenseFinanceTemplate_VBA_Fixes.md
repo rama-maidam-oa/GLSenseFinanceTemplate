@@ -1646,6 +1646,58 @@ Needs signing with `SignTemplate.bat` before commit.
 
 ---
 
+## 30. `PublicFunctions.bas` — project-level `Replace` changed its caller's variable (OISR-23082, regression from #29)
+
+**Symptom.** On a Balances Drilldown sheet built from an FSG output, *Journals*, *Balances
+Drilldown to Sub-Ledgers* and *Balances Drilldown to Unified* failed with "Invalid selection! Please
+select PTD_NET, YTD_NET, …" on a cell under a plain `PTD_NET` / `YTD_NET` / `QTD_NET` header. The
+template log showed `Invalid selection: ptdnet`. The GLSense add-in worked on the same data.
+
+**Root cause.** `PublicFunctions` defines `Public Function Replace(strExpression As Variant, …)`,
+which shadows `VBA.Replace` for every unqualified `Replace(...)` call in the project. Its first
+parameter had no `ByVal`, so it was ByRef: the loop rewrote the caller's variable as well as
+returning the result. #29 added `If Replace(val, "_", "") = "projecttodatenet" Or … Then` to
+`PublicSubs.BuildJournalRequest`. That comparison turned `val` from `ptd_net` into `ptdnet` before
+the `Select Case`, so every header with an underscore was rejected. PJTD still worked because it
+is mapped in that same line.
+
+**Fix (one word).** `PublicFunctions.Replace` now takes `ByVal strExpression As Variant`, so it
+behaves like `VBA.Replace`: same return value, caller's variable untouched.
+
+- Find: `Public Function Replace(strExpression As Variant, strSearch As String, StrReplace As String) As String`
+- Replace: `Public Function Replace(ByVal strExpression As Variant, strSearch As String, StrReplace As String) As String`
+
+**Same-pattern sweep** (every `Replace(<variable>, …)` whose result is not assigned back to that
+variable, i.e. every caller that saw the side effect):
+- `PublicSubs.BuildJournalRequest` (#29 line): the bug, fixed.
+- `modFileLogger.EnsureRotate`: `bak = Replace(logFilePath, ".log", …)` overwrote the module's
+  `logFilePath` with the backup name, so `MoveFile` moved the file onto itself (error swallowed by
+  `On Error Resume Next`), and logging switched to a timestamped file name. Fixed by the same
+  change: rotation now works.
+- `PublicFunctions.CleanParameter` (`param`), `JSONBuilder` (`FuncParam(0)`),
+  `ThisWorkbook.MergeJsonAndGenerateString` (`result`): only stripped quotes from a variable that
+  is not read again (both `CleanParameter` callers assign the result back). No behaviour change.
+- No call uses `Replace` as a statement, so nothing relied on the side effect. `.Replace` member
+  calls (Range / RegExp) are unaffected. PublisherReport has no project-level `Replace`. The C#
+  add-in is not affected (`string.Replace` never changes its input).
+
+**Verified.** Applied first to the reproduction sample (`OISR-23049_Scenario6_FSG_Report_Output.xlsm`,
+Downloads), then to the template. Exact single match, read-back confirmed, full project compiles
+clean (the compile check was proven to catch errors with a planted error), and an olevba diff shows
+only this line changed. A harness on throwaway copies ran the real `BuildJournalRequest` on the
+`01 1110_BL_D20` sheet for JL / BLDD_SL / BLDD_UF × YTD/PTD/QTD/PJTD. Before the fix: YTD/PTD/QTD
+all failed with the reported message. After the fix: all 12 pass. `Replace` returns identical
+results before and after on 10 edge cases (empty, no match, multiple and case-insensitive matches,
+replacement containing the search text, `Null`-safe path, numeric input). The developer then
+tested the fixed sample in Excel against the server: working.
+
+**`Declarations`**
+- `TEMPLATE_RELEASE_DATE` set to `"2026-12-07"` for this release (see #28).
+
+Signed with `SignTemplate.bat` (`signtool verify /pa`: Successfully verified, Orbit Analytics, Inc).
+
+---
+
 ## Checked — not a bug, no action needed
 
 - **Activity ShortName normalization**: C# resolves the Activity formula argument against a
