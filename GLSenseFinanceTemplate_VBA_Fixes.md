@@ -1698,6 +1698,49 @@ Signed with `SignTemplate.bat` (`signtool verify /pa`: Successfully verified, Or
 
 ---
 
+## 31. `PublicSubs` / `PublicFunctions` / `FrmMonitor` / `ThisWorkbook` / `JsonConverter` — Unified drilldown on an EBS output showed "Object required" (OISR-23163, regression)
+
+**Symptom.** In a scheduled output of an EBS cube, *Unified Drilldown* showed "- Drilldown Error:
+Object required". The template log showed `ExecuteDrilldown | Critical Drilldown Error: Object required`.
+Expected: a clear message that Unified drilldown is for Fusion only.
+
+**Root cause.** For a cube that is not Fusion, `POST /rest/secure/finance/total-drilldown` answers
+`status: success`, `records: ""`, `msg: "Unified drilldown is for FUSION ERP!!!"` (unchanged on the
+server since 2024). `PublicFunctions.ReturnJsonDict` runs `Set records = dict("records")`, and a
+string (or JSON `null`) cannot be `Set`, so VBA raised "Object required" one line before the branch
+that shows `msg`. That line came in with the drilldown refactor that introduced `ReturnJsonDict`
+(July 2026). Server RCA: Narender Bombili on the ticket.
+
+**Fix.**
+- `PublicSubs.ExecuteDrilldown`: for `UF` / `BLDD_UF`, if `OrbitSchMetadata` B1 = `erpType` and B2
+  is non-empty and not `FUSION`, show "<drill name> is available only for Oracle Fusion cubes. This
+  report's cube is EBS." and send no request. The server writes B1:B2 since orbitbootapp PR 1265
+  (same ticket). Older outputs have no `erpType` cell and fall through to the server message below.
+- Every `Set records = dict("records")` → `If IsObject(dict("records")) Then Set records = dict("records")`.
+  A `""` / `null` value leaves `records` as `Nothing` and lands in each site's existing branch,
+  which shows `msg` if present, else a generic message.
+- `ReturnJsonDict`: that generic message is now "<drill name>: No records found" (was the technical
+  "Invalid records format (Type: String)").
+- `JsonConverter.ProcessDrilldownResponse` (no callers today): an empty result shows `msg` if present.
+- `Declarations.TEMPLATE_RELEASE_DATE` = `"2026-12-18"` (see #28).
+
+**Same-issue sweep.** Searched every module for `= dict("records")`. Same shape, guarded:
+`ThisWorkbook.GLSenseCustomDrillDown`, `FrmMonitor.DrillData` (background-job results),
+`FrmMonitor.ProcessDrilldown` (no callers), `JsonConverter.ProcessDrilldownResponse` (no callers).
+Left: `FrmMonitor.InitFormLoad` (`drilldown-processes` job list) only parses when the response
+contains `records` and expects a list there; that's a different endpoint and outside this ticket.
+The C# add-in uses a different code path and isn't affected.
+
+**Verified.** Edited with line-level `ReplaceLine` / `InsertLines` (a whole-module rewrite through
+`AddFromString` corrupted the last line of `JsonConverter`; don't use it). Full project compiles clean
+(the check caught that corruption, so it does detect errors), and an olevba diff shows only these
+lines changed. A harness on a throwaway copy called the real `ReturnJsonDict`: server EBS response →
+"Unified Drilldown: Unified drilldown is for FUSION ERP!!!"; `records` null / `""` / `[]` with `msg`
+→ that `msg`; without `msg` → "No records found"; a normal response still returns the dictionary;
+`status: failed` unchanged. The `erpType` check was not exercised by the harness (needs a live login).
+
+---
+
 ## Checked — not a bug, no action needed
 
 - **Activity ShortName normalization**: C# resolves the Activity formula argument against a
