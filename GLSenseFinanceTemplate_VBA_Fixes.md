@@ -1741,6 +1741,54 @@ lines changed. A harness on a throwaway copy called the real `ReturnJsonDict`: s
 
 ---
 
+## 32. `PublicSubs` / `ThisWorkbook` / `DrilldataToWorksheet` / `Declarations` — Full Journal Entry drilldown (port of the add-in's OISR-22823 / OISR-23022)
+
+**What.** Journals drilldowns now return two extra columns: `VIEW_FULL_JOURNAL_ENTRY` (shown) and
+`FJE_DD_PARAMETERS` (`ledgerId~~headerId`, hidden). The template now behaves as the GLSense add-in
+(ADIA 11.1.2.3) does: on a Journals (`JL`) or Balances To Journals (`BL_JL`) sheet the
+VIEW_FULL_JOURNAL_ENTRY cells look like links, and a **double-click** on one opens that row's full journal
+entry on its own "Full Journal Entry" sheet. There is no menu button for it, as in the add-in.
+
+**Changes.**
+- `ThisWorkbook`: new `Workbook_SheetBeforeDoubleClick`. A double-click on a non-empty data cell (row > 5)
+  under a `VIEW_FULL_JOURNAL_ENTRY` header (row 4 or 5) of a drilldown sheet (`ORB_XLDD_` table) cancels the
+  in-cell edit and runs `PublicSubs.Full_Journal_Entry_Drilldown`. Any other double-click is unchanged.
+- `PublicSubs`:
+  - `ExecuteDrilldown`: new ddType `JE` -> `BuildFullJournalEntryRequest`.
+  - `BuildFullJournalEntryRequest` (port of `DD_FJE.cs`): reads the row's `FJE_DD_PARAMETERS` (header row 5,
+    then 4); both parts must be whole numbers, else "Invalid full journal entry parameters '...' for the
+    selected row!". Body `{"journalEntries":[{"ledgerId":n,"headerId":n}],"metadata":[]}` (the template has no
+    locally saved metadata). Sheet name `{sheet}_JE_{cell}` with the add-in's rule (suffix kept whole, source
+    name shortened to fit 29 characters - `DrilldownSheetName`); consolidated object `...*JE*{ledgerId~~headerId}`.
+  - `SendDrillRequest`: `JE` -> `POST .../finance/journal-entry-drilldown?cubeId=<id>` (cubeId only, as the add-in).
+  - `GetDrillName`: `JE` = "Full Journal Entry". New public helpers `Full_Journal_Entry_Drilldown`,
+    `IsFullJournalEntryCell`; private `FjeParamsColumnIndex`, `IsWholeNumber`, `DrilldownSheetName`.
+- `DrilldataToWorksheet`:
+  - `VIEW_FULL_JOURNAL_ENTRY` styled as a link (underline, Office hyperlink blue RGB(5,99,193)) on `JL`/`BL_JL`
+    sheets, not on a `JE` sheet (every row there is the same journal entry).
+  - Subledger link colour changed from `vbBlue` to the same RGB(5,99,193), so both link columns match (add-in
+    OISR-23022).
+  - A `JE` sheet is journal data: it gets the Subledger link styling and the Attachment hyperlinks, so Subledger
+    drilldown and journal attachments work on it like on a Journals sheet.
+  - `FJE_DD_PARAMETERS` added to the hidden system columns.
+  - `FinalizeSheet`: A1 "Full Journal Entry", tab colour RGB(255,230,128) (a deeper shade of the journals yellow).
+    A3 shows `ledgerId~~headerId`.
+- `Declarations.TEMPLATE_RELEASE_DATE` = `"2026-12-24"` (see #28).
+
+**Not ported / differences.** The add-in also handles old journal sheets made with per-cell "View Full Journal
+Entry" hyperlinks (before OISR-23022); the template never made those, so it doesn't. A server answer of
+"processed in the background" goes to the Jobs monitor as for every drilldown, but the request carries no
+`jobName`/`jobDescription` (same as the add-in), so the finished job may not be recognised as `JE` there.
+The template still has no double-click drilldown for other types (BL -> JL, JL -> SL); those stay on the menu.
+
+**Verified.** Line-level edits (`ReplaceLine` / `InsertLines`), full project compiles clean, olevba diff shows
+only these lines. Harness on a throwaway copy calling the real code: journals sheet written by
+`DrilldownDataToSheet` has both link columns at colour 12673797 (0xC16305) underlined and `FJE_DD_PARAMETERS`
+hidden; `IsFullJournalEntryCell` true only for a non-empty data cell in that column; the request for a row
+`1~~4396146` is exactly the body above with ddType `JE`; `1~~abc` and a header-row selection are refused; the JE
+sheet has A1 "Full Journal Entry", A3 `1~~4396146`, tab 8447743, Subledger links, no full-journal links. The
+double-click event and the server call were not run (need Excel events and a login).
+
 ## Checked — not a bug, no action needed
 
 - **Activity ShortName normalization**: C# resolves the Activity formula argument against a
